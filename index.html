@@ -30,7 +30,12 @@
 
   <!-- 世界 HUD -->
   <div id="hud">
-    <div id="brand"><b>周流世界</b><span>ZHOU LIU ODYSSEY</span></div>
+    <button id="brand" type="button" aria-label="地图与天气" title="地图与天气 (B)">
+      <svg viewBox="0 0 24 24"><path d="M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3ZM9 2v17M15 5v17"/></svg>
+      <span id="climate">轻雪</span><b>地图</b>
+    </button>
+    <div id="guide" class="hidden"><i>↑</i><span></span><button type="button" aria-label="取消标记">×</button></div>
+    <div id="feedback" role="status"></div>
     <div id="topbar">
       <button id="music" aria-label="音乐" class="ui-btn" type="button" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 17V5l11-2v12M9 9l11-2"/><ellipse cx="5.9" cy="17.7" rx="3.1" ry="2.5"/><ellipse cx="16.9" cy="15.7" rx="3.1" ry="2.5"/></svg><span>听音乐</span></button>
       <button id="room-btn" aria-label="双人房间" class="ui-btn" type="button"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 11a3 3 0 1 0 0-6M18 14a5 5 0 0 1 3 4v2"/></svg><span>双人房间</span><i class="dot off"></i></button>
@@ -42,7 +47,7 @@
       <p id="wish" aria-live="polite">愿你岁岁平安，所愿皆成真</p>
     </section>
 
-    <div id="hint">WASD 移动　鼠标转向　空格跳跃　E 互动　Shift 奔跑　Esc 释放鼠标</div>
+    <div id="hint">WASD 移动　鼠标转向　空格跳跃　E 互动　B 地图　Shift 奔跑　Esc 释放鼠标</div>
     <div id="stick" aria-label="移动摇杆"><i></i></div>
     <div id="gestures">
       <button id="view" aria-label="切换第一人称" title="切换第一人称 (V)" aria-pressed="false">
@@ -70,6 +75,53 @@
       <b></b>
       <button id="pause" aria-label="暂停轮播" title="暂停轮播"><svg viewBox="0 0 24 24"><path class="stop" stroke-width="2.7" d="M8 5v14M16 5v14"/><path class="play" d="M6 4v16l13-8Z"/></svg></button>
     </nav>
+  </div>
+
+  <div id="map-panel" class="panel" aria-hidden="true">
+    <section class="panel-inner">
+      <div class="panel-head">
+        <div><h3>周流世界 · 雪村地图</h3><div class="meta">北向朝上　金色主路　青色支路</div></div>
+        <button class="close-x" data-close="map-panel" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="map-layout">
+        <div class="map-surface">
+          <div id="chart"><div id="atlas">
+            <img src="./assets/atlas.webp" alt="雪村俯视图，东边是星河桥，西边是集市，南边是邮局，北边是钟楼">
+            <svg id="map-route" viewBox="-56 -56 112 112" aria-hidden="true" hidden>
+              <polyline class="edge"/><polyline class="line"/><circle r="1.4"/>
+            </svg>
+            <i id="here" aria-label="你的位置"></i><i id="friend" hidden></i>
+          </div></div>
+          <button id="zoom" type="button" aria-label="缩放地图">＋</button>
+        </div>
+        <div class="map-key">
+          <h4>天气 <span id="forecast"></span></h4>
+          <div id="weather-mode">
+            <button data-mode="auto">自动</button><button data-mode="clear">晴夜</button>
+            <button data-mode="snow">轻雪</button><button data-mode="gust">风雪</button><button data-mode="mist">薄雾</button>
+          </div>
+          <h4>探索足迹 <span id="progress"></span></h4>
+          <div id="destinations">
+            <button id="postcard" type="button" disabled>集齐解锁明信片</button>
+          </div>
+          <p>白箭头是你，蓝点是同伴。选好地标，沿雪地上的金色箭头前进。靠近菱形标记，互动即可留下足迹。</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="postcard-panel" class="panel" aria-hidden="true">
+    <section class="panel-inner">
+      <div class="panel-head">
+        <h3>雪村明信片</h3>
+        <button class="close-x" data-close="postcard-panel" type="button" aria-label="关闭">✕</button>
+      </div>
+      <img id="postcard-photo" alt="当前雪村风景与五处探索足迹">
+      <div class="postcard-actions">
+        <span>也可以长按图片保存。换个角度再拍一张吧。</span>
+        <a id="postcard-save" class="ui-btn gold" download="周流世界-雪村明信片.jpg">保存明信片</a>
+      </div>
+    </section>
   </div>
 
   <!-- 游戏库 -->

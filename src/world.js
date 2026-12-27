@@ -1,8 +1,11 @@
+import { createTerrain } from './terrain.js';
+import { createWeather } from './weather.js';
+import { createActivities } from './activities.js';
 import { loadVillage } from './village.js';
 import * as THREE from '../vendor/three.module.js';
 import { loadShapes, N, SHAPE_LABELS } from './shapes.js';
 
-export function terrainH(x, z) {
+function mountainHeight(x, z) {
   const t = THREE.MathUtils.smoothstep(Math.hypot(x,z), 59, 82);
   return t * (1.6 + Math.sin(x * .16) * Math.cos(z * .12));
 }
@@ -34,6 +37,41 @@ function labelTexture(title, sub, color) {
   return t;
 }
 
+// A single instanced draw follows the walkable surface, including each step.
+function createTrail(scene, terrain) {
+  const shape = new THREE.Shape();
+  shape.moveTo(0,.26);
+  for (const [x,y] of [[.34,-.04],[.34,-.23],[0,.05],[-.34,-.23],[-.34,-.04]]) shape.lineTo(x,y);
+  shape.closePath();
+  const geometry = new THREE.ShapeGeometry(shape).rotateX(-Math.PI/2);
+  const arrows = new THREE.InstancedMesh(geometry, new THREE.MeshBasicMaterial({
+    color:0xffdf87, transparent:true, opacity:.94, depthWrite:false, toneMapped:false
+  }), 10);
+  arrows.name = 'Trail';
+  arrows.visible = false;
+  arrows.frustumCulled = false;
+  scene.add(arrows);
+  const matrix = new THREE.Matrix4();
+  return (path=[], remaining=0) => {
+    // Anchor the spacing to the destination so footsteps stay put as we walk.
+    let count=0, next=.85+remaining%1.45;
+    for (let i=1; i<path.length && count<arrows.instanceMatrix.count; i++) {
+      const a=path[i-1], b=path[i];
+      const dx=b.x-a.x, dz=b.z-a.z, length=Math.hypot(dx,dz);
+      matrix.makeRotationY(Math.atan2(-dx,-dz));
+      for (; next<length && count<arrows.instanceMatrix.count; next+=1.45) {
+        const x=a.x+dx*next/length, z=a.z+dz*next/length;
+        matrix.setPosition(x,terrain.floor(x,z)+.085,z);
+        arrows.setMatrixAt(count++,matrix);
+      }
+      next-=length;
+    }
+    arrows.count=count;
+    arrows.visible=count>0;
+    if (count) arrows.instanceMatrix.needsUpdate=true;
+  };
+}
+
 export async function createWorld(canvas, mobile) {
   const glow = glowTexture();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: 'high-performance' });
@@ -44,7 +82,9 @@ export async function createWorld(canvas, mobile) {
 
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x475d90, .016);
-  const ready = Promise.all([loadShapes(), loadVillage(scene, glow, mobile)]);
+  const plan = await fetch(new URL('../assets/lobby.json',import.meta.url)).then(res=>res.json());
+  const terrain = createTerrain(plan);
+  const ready = Promise.all([loadShapes(), loadVillage(scene, glow, mobile, terrain)]);
   const camera = new THREE.PerspectiveCamera(innerWidth < innerHeight ? 74 : 64, innerWidth / innerHeight, 0.1, 260);
   camera.position.set(0, 2.28, 13.8);
 
@@ -53,21 +93,23 @@ export async function createWorld(canvas, mobile) {
     new THREE.SphereGeometry(180, 32, 24),
     new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false,
-      uniforms: { uTime: { value: 0 } },
+      uniforms: { uTime: { value: 0 }, uWeather:{value:new THREE.Vector3(.66,.1,.86)} },
       vertexShader: `varying vec3 vP; void main(){ vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-      fragmentShader: `varying vec3 vP; uniform float uTime;
+      fragmentShader: `varying vec3 vP; uniform float uTime; uniform vec3 uWeather;
         void main(){
           vec3 ray = normalize(vP);
           float h = ray.y;
           vec3 c = mix(vec3(.36,.44,.68),vec3(.075,.16,.33),smoothstep(-.05,.33,h));
           c = mix(c,vec3(.012,.033,.13),smoothstep(.2,.78,h));
           float m = distance(ray, normalize(vec3(-.46,.38,-1.)));
-          c += vec3(.65,.74,.85) * (1.-smoothstep(.050,.053,m)) + vec3(.23,.23,.21) * exp(-m*7.);
+          c += uWeather.z*(vec3(.65,.74,.85) * (1.-smoothstep(.050,.053,m)) + vec3(.23,.23,.21) * exp(-m*7.));
           float w = sin(ray.x*5.+ray.z*3.+uTime*.12)*.09 + sin(ray.z*11.-ray.x*6.+uTime*.16)*.036;
           float b = h-.31-w;
           float curtain = exp(-abs(b)*9.) * smoothstep(-.04,.045,b);
           float folds = .8+.1*sin(ray.x*90.+w*14.)+.1*sin(ray.x*46.+uTime*.28);
-          c += mix(vec3(.02,.49,.34), vec3(.32,.15,.52),smoothstep(.0,.22,b))*curtain*folds;
+          c += mix(vec3(.02,.49,.34), vec3(.32,.15,.52),smoothstep(.0,.22,b))*curtain*folds*uWeather.x;
+          float cloud = sin(ray.x*8.+ray.y*14.+uTime*.16)*.5 + sin(ray.z*12.+ray.y*17.-uTime*.31)*.26;
+          c = mix(c, mix(vec3(.51,.62,.77),vec3(.13,.22,.37),smoothstep(.02,.49,h+cloud*.09)),uWeather.y);
           gl_FragColor=vec4(c,1.0);
         }`
     })
@@ -84,10 +126,12 @@ export async function createWorld(canvas, mobile) {
   }
   const starGeo = new THREE.BufferGeometry();
   starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-  scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xe8f4ff, size: 0.75, sizeAttenuation: true, transparent: true, opacity: 0.9, fog: false, map: glow, depthWrite: false, blending: THREE.AdditiveBlending })));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xe8f4ff, size: 0.75, sizeAttenuation: true, transparent: true, opacity: 0.9, fog: false, map: glow, depthWrite: false, blending: THREE.AdditiveBlending }));
+  scene.add(stars);
 
   // ---------- lights ----------
-  scene.add(new THREE.HemisphereLight(0xc9ddff, 0x8491c2, 1.50));
+  const hemi = new THREE.HemisphereLight(0xc9ddff, 0x8491c2, 1.50);
+  scene.add(hemi);
   const moon = new THREE.DirectionalLight(0xb3ceff, 1.24);
   moon.position.set(-24, 34, -18);
   scene.add(moon);
@@ -102,22 +146,23 @@ export async function createWorld(canvas, mobile) {
   const groundGeo = new THREE.PlaneGeometry(170, 170, 72, 72);
   groundGeo.rotateX(-Math.PI / 2);
   const gp = groundGeo.attributes.position;
-  for (let i = 0; i < gp.count; i++) gp.setY(i, terrainH(gp.getX(i), gp.getZ(i)));
+  for (let i = 0; i < gp.count; i++) gp.setY(i, mountainHeight(gp.getX(i), gp.getZ(i)));
   groundGeo.computeVertexNormals();
   const ground = new THREE.Mesh(groundGeo, new THREE.MeshLambertMaterial({ color: 0x7c99cb }));
   scene.add(ground);
   const [shapes, village] = await ready;
 
   // ---------- frozen lake ----------
-  const lake = new THREE.Mesh(new THREE.CircleGeometry(10, 64), new THREE.MeshStandardMaterial({ color: 0x267aa0, emissive: 0x123256, emissiveIntensity: .5, roughness: .16, metalness: .35, transparent: true, opacity: .82 }));
-  lake.rotation.x = -Math.PI / 2; lake.position.set(19, 0.04, -15); scene.add(lake);
-  const lakeGlow = new THREE.Mesh(new THREE.RingGeometry(9.6, 10.6, 64), new THREE.MeshBasicMaterial({ color: 0x8fd8ff, transparent: true, opacity: .28, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
-  lakeGlow.rotation.x = -Math.PI / 2; lakeGlow.position.set(19, 0.06, -15); scene.add(lakeGlow);
+  const {x:lx,z:lz,radius:lr} = plan.lake;
+  const lake = new THREE.Mesh(new THREE.CircleGeometry(lr, 64), new THREE.MeshStandardMaterial({ color: 0x267aa0, emissive: 0x123256, emissiveIntensity: .5, roughness: .16, metalness: .35, transparent: true, opacity: .82 }));
+  lake.rotation.x = -Math.PI / 2; lake.position.set(lx, 0.04, lz); scene.add(lake);
+  const lakeGlow = new THREE.Mesh(new THREE.RingGeometry(lr-.4, lr+.6, 64), new THREE.MeshBasicMaterial({ color: 0x8fd8ff, transparent: true, opacity: .28, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
+  lakeGlow.rotation.x = -Math.PI / 2; lakeGlow.position.set(lx, 0.06, lz); scene.add(lakeGlow);
 
   const iceLines = [];
   for (let i=0; i<230; i++) {
     const t = i*2.4, r = 9.35*Math.sqrt(i/230);
-    const x = 19+r*Math.cos(t), z = -15+r*Math.sin(t);
+    const x = lx+r*Math.cos(t), z = lz+r*Math.sin(t);
     iceLines.push(new THREE.Vector3(x-.26,.055,z),new THREE.Vector3(x+.29,.055,z+.05));
   }
   scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(iceLines),
@@ -221,18 +266,12 @@ export async function createWorld(canvas, mobile) {
   scene.add(lightRing);
 
   // ---------- game booths (portals around the plaza) ----------
-  const boothDefs = [
-    { angle: -1.05, title: '星光接雪', sub: 'STAR CATCH', color: '#ffd682', game: 'catch' },
-    { angle: 1.05, title: '雪球对决', sub: 'SNOW DUEL · 2P', color: '#ff7b8a', game: 'duel' },
-    { angle: 2.25, title: '点亮圣诞树', sub: 'DECORATE', color: '#8fd8ff', game: 'decorate' },
-    { angle: -2.25, title: '游戏库', sub: 'GAME LIBRARY', color: '#9be8c8', game: 'library' },
-    { angle: Math.PI, title: '双人房间', sub: 'CO-OP ROOM', color: '#d0bffd', game: 'room' }
-  ];
+  const boothDefs = plan.gates.map(([angle,title,sub,color,game])=>({angle,title,sub,color,game}));
   const booths = [];
   boothDefs.forEach(d => {
-    const rad = 10.8, x = Math.sin(d.angle) * rad, z = Math.cos(d.angle) * rad;
+    const rad = plan.gateRadius, x = Math.sin(d.angle) * rad, z = Math.cos(d.angle) * rad;
     const g = new THREE.Group();
-    g.position.set(x, terrainH(x, z), z);
+    g.position.set(x, terrain.floor(x, z), z);
     g.lookAt(0, 0, 0);
     const col = new THREE.Color(d.color);
     const veil = new THREE.Mesh(new THREE.PlaneGeometry(1.95, 2.65), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: .16, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
@@ -243,18 +282,9 @@ export async function createWorld(canvas, mobile) {
     booths.push({ ...d, x, z, group: g });
   });
 
-  // ---------- falling snow ----------
-  const snowN = mobile ? 800 : 1400, snowPos = new Float32Array(snowN * 3), snowVel = new Float32Array(snowN);
-  for (let i = 0; i < snowN; i++) {
-    snowPos[i * 3] = (Math.random() - .5) * 70;
-    snowPos[i * 3 + 1] = Math.random() * 24;
-    snowPos[i * 3 + 2] = (Math.random() - .5) * 70;
-    snowVel[i] = .8 + Math.random() * 1.6;
-  }
-  const snowGeo = new THREE.BufferGeometry();
-  snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
-  const snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({ color: 0xffffff, size: .12, map: glow, transparent: true, opacity: .75, depthWrite: false }));
-  scene.add(snow);
+  const weather = createWeather(scene,sky,stars,hemi,moon,glow,mobile);
+  const activities = createActivities(scene,village,plan,terrain,glow);
+  const setTrail = createTrail(scene,terrain);
 
   // ---------- state & API ----------
   let cur = 0, morphStart = -10, morphDur = 1.78, decorAlpha = 1;
@@ -286,7 +316,6 @@ export async function createWorld(canvas, mobile) {
       if (slowFrames > 20) {
         lowQuality = true;
         geo.setDrawRange(0, 9000);
-        snowGeo.setDrawRange(0, 700);
         renderer.setPixelRatio(1);
         treeUniforms.uSize.value = 2.05;
       }
@@ -319,16 +348,8 @@ export async function createWorld(canvas, mobile) {
     lightRing.rotation.y = time * .12;
     tree.rotation.y = Math.sin(time * .18) * .12;
 
-    // snow follows camera, drifts down
-    const sp = snowGeo.attributes.position.array;
-    for (let i = 0; i < (lowQuality ? 700 : snowN); i++) {
-      sp[i * 3 + 1] -= snowVel[i] * dt;
-      sp[i * 3] += Math.sin(time * .5 + i) * .12 * dt;
-      if (sp[i * 3 + 1] < -.4) sp[i * 3 + 1] = 22;
-    }
-    snowGeo.attributes.position.needsUpdate = true;
-    snow.position.set(player.x, 0, player.z);
-
+    weather.update(dt,time,player,lowQuality);
+    activities.update(dt,time,player,weather.wind);
   }
 
   function getNearbyBooth(x, z) {
@@ -348,5 +369,5 @@ export async function createWorld(canvas, mobile) {
   }
   addEventListener('resize', resize);
 
-  return { scene, camera, renderer, shapes, setShape, update, getNearbyBooth, booths, terrainH, blocked: village.blocked, getShape: () => cur, SHAPE_LABELS };
+  return { scene, camera, renderer, shapes, setShape, setTrail, update, getNearbyBooth, booths, terrain, plan, weather, activities, blocked: terrain.blocked, getShape: () => cur, SHAPE_LABELS };
 }

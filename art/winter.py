@@ -2,10 +2,15 @@
 from math import sin, cos, pi, tau, sqrt, atan2, hypot
 from pathlib import Path
 import random
+import json
+import sys
 import bpy
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'art'))
+import landmarks
+plan = json.loads((ROOT/'assets/lobby.json').read_text('utf8'))
 random.seed(1225)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -322,18 +327,8 @@ def bench():
     m.ball(snow,(.66,.64,-.075),(.49,.11,.28),9,4)
     return m.mesh('Bench')
 
-def pier():
-    m = Model()
-    for j in range(17):
-        m.box((wood,beam)[j%2],(0,.095,.33*j),(2.45,.14,.31))
-    for s in (-1,1):
-        for j in range(4):
-            m.pillar(beam,1.26*s,1.65*j,-.28,.66,.118)
-            m.pillar(snow,1.26*s,1.65*j,.66,.74,.13)
-    return m.mesh('Pier')
-
 def traveller():
-    root = place(actors,None,(0,0,9.4),name='Traveller')
+    root = place(actors,None,(plan['spawn'][0],0,plan['spawn'][1]),name='Traveller')
     def part(m,name,pos,parent=root):
         return place(actors,m.mesh(name),pos,parent=parent)
     # A fitted parka with piping, buttons, shoulder straps and a saddlebag.
@@ -412,24 +407,23 @@ def arrange():
     house,tower,arch,post = chalet(),clock(),gate(),lamp()
     tree,seat = fir(),bench()
     place(woods,peaks())
-    place(park,pier(),(19,0,-10))
-    for x,z,a,s in [(-13,-7, .65,1.13),(-6,-18,.28,.88),(13,-4,-.93,.87),
-                    (-21,3,1.62,.88),(9,18,-2.74,1.21),(-10,19,2.64,1.06),
-                    (24,9,-1.97,1.23),(-23,-18,.51,1.22),(26,-27,-.77,1.11)]:
+    landmarks.build((Model,place,garland),plan,group('06 Crossings and gathering places'))
+    for x,z,a,s in plan['homes']:
         for mesh in house:
             place(town,mesh,(x,0,z),a,s)
+    x,z,a,s=plan['tower']
+    y=plan['terrace']['steps']*plan['terrace']['rise']
     for mesh in tower:
-        place(town,mesh,(7,0,-21),-.24)
-    for a in [-1.05,1.05,2.25,-2.25,pi]:
+        place(town,mesh,(x,y,z),a,s)
+    for a,*_ in plan['gates']:
+        r=plan['gateRadius']
         for mesh in arch:
-            place(park,mesh,(10.8*sin(a),0,10.8*cos(a)),pi+a)
-    for j in range(10):
-        a = (j+.5)*tau/10
-        r = 8.95 if j not in (0,9) else 7.35
+            place(park,mesh,(r*sin(a),0,r*cos(a)),pi+a)
+    for x,z in plan['lamps']:
         for mesh in post:
-            place(park,mesh,(r*sin(a),0,r*cos(a)),pi+a,.87)
-    for a in [-1.91,1.91,-.68,.68,2.63,-2.63]:
-        place(park,seat,(9*sin(a),0,9*cos(a)),pi+a)
+            place(park,mesh,(x,0,z),pi,.87)
+    for x,z,a in plan['benches']:
+        place(park,seat,(x,0,z),a)
     gifts = [parcel(red,gold),parcel(mint,'fff2b3'),parcel('395697',glow)]
     for a in [-1.1,1.28,2.79,-2.28]:
         for j in range(4):
@@ -441,25 +435,37 @@ def arrange():
     bank.ball(ice,(0,.045,0),(1,.27,.76),9,5,False)
     bank.ball(snow,(-.14,.13,.09),(.91,.25,.67),9,5)
     bank = bank.mesh('Drift')
-    for j in range(50):
-        a = j*tau/50
-        if min(a,tau-a)<.27 or 3.97<a<4.43:
-            continue
-        place(woods,bank,(19+10.14*sin(a),0,-15+10.14*cos(a)),a,random.uniform(.62,1.38))
-    for x,z,s in [(-6,-5,1.02),(6.4,-5.7,.93),(-10,0,1.04),(10.2,.5,1.26),(-17,-5,1.31),
-                  (-3,-15,1.16),(4,-17,1.06),(-6,11,.95),(6.3,11,1.07),(-5,-7.6,.62),(5.1,-7.8,.64)]:
+    lake=plan['lake']
+    def on_road(x,z,extra):
+        for width,points in plan['roads']:
+            for (a,b),(c,d) in zip(points,points[1:]):
+                u,v=c-a,d-b
+                t=max(0,min(1,((x-a)*u+(z-b)*v)/(u*u+v*v)))
+                if hypot(x-a-u*t,z-b-v*t)<width/2+extra:
+                    return True
+        return False
+    for j in range(52):
+        a=j*tau/52
+        x,z=lake['x']+10.13*sin(a),lake['z']+10.13*cos(a)
+        if abs(x-lake['x'])>3.1 and not on_road(x,z,.86):
+            place(woods,bank,(x,0,z),a,random.uniform(.63,1.27))
+    for x,z,s in [(-5.9,-4.6,.94),(6,-4.6,.92),(-10,-2.5,.85),(11,-9,.79),(-4,-16,1.04),(4.5,-16,.9),
+                  (-5,11,.87),(5,11,.93),(-15,-17,.91),(-18,-9,.86),(15,1.4,.83),(-5,17,1.08),(5,17,1.07)]:
         place(woods,tree,(x,0,z),x,s)
-    for j in range(212):
-        a = random.uniform(0,tau)
-        r = random.uniform(14,64)
-        x,z = sin(a)*r,cos(a)*r
-        if abs(x)<4.4 and 10<z<18:
+    for j in range(490):
+        a=random.uniform(0,tau)
+        r=random.uniform(12,62)
+        x,z=sin(a)*r,cos(a)*r
+        s=random.uniform(.59,1.38)
+        if on_road(x,z,s*1.53) or any(hypot(x-u,z-v)<d+s for u,v,d in plan['clearings']):
             continue
-        if hypot(x-19,z+15)<11.5 or any(hypot(x-o.location.x,z+o.location.y)<5.2*o.scale.x for o in town.objects):
+        if any(hypot(x-u,z-v)<4.62*k+s for u,v,_,k in plan['homes']):
             continue
-        place(woods,tree,(x,-.14,z),a,random.uniform(.62,1.55))
+        if any(hypot(x-u,z-v)<1.8 for u,v,*_ in plan['lamps']+plan['signs']+plan['benches']):
+            continue
+        place(woods,tree,(x,-.14,z),a,s)
         if j%2:
-            place(woods,bank,(x+.75,0,z+.75),a,random.uniform(.85,2.21))
+            place(woods,bank,(x+.55,0,z+.45),a,random.uniform(.85,1.51))
     traveller()
 
 arrange()
@@ -482,7 +488,7 @@ bpy.ops.export_scene.gltf(filepath=str(ROOT/'assets'/'winter.glb'),export_format
 preview = group('05 Layout preview - browser effects')
 ground = Model()
 ground.box('92add9',(0,-.18,0),(170,.33,170))
-ground.pillar('3984b2',19,-15,-.05,.025,10,n=80)
+ground.pillar('3984b2',plan['lake']['x'],plan['lake']['z'],-.05,.025,plan['lake']['radius'],n=80)
 for r in [3.41,5.8,7.7,9.65,11.13]:
     ground.chain(gold,[(r*sin(t*tau/100),.018,r*cos(t*tau/100)) for t in range(101)],.027)
 for r in [6.75,10.38]:

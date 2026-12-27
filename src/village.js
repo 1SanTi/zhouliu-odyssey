@@ -51,7 +51,7 @@ function squareMap(size) {
   return map;
 }
 
-function actor(root, scene, glow, blue) {
+function actor(root, scene, glow, blue, terrain) {
   const part = name => root.getObjectByName(name);
   const body = part('Parka'), head = part('Head'), pom = part('Pom'), eyes = part('Eyes');
   const left = part('ArmL'), right = part('ArmR'), scarf = part('Scarf');
@@ -73,17 +73,20 @@ function actor(root, scene, glow, blue) {
     new T.MeshBasicMaterial({ map: glow, color: 0x101631, transparent: true, depthWrite: false }));
   shade.rotation.x = -Math.PI / 2;
   scene.add(root, shade);
-  let step = 0, walk = 0, air = 0, lastY = 0, land = 0, yaw = 0, wasVisible = false;
+  let sit = 0, step = 0, walk = 0, air = 0, lastY = 0, land = 0, yaw = 0, wasVisible = false;
   root.visible = shade.visible = false;
   return (p, dt, time) => {
     root.visible = shade.visible = !!p;
     if (!p) { wasVisible = false; return; }
     const follow = wasVisible && blue ? 1 - Math.exp(-dt * 14) : 1;
-    root.position.x += (p.x - root.position.x) * follow;
-    root.position.z += (p.z - root.position.z) * follow;
+    const offset=p.seated ? .68 : 0;
+    root.position.x += (p.x - offset*Math.sin(p.facing||0) - root.position.x) * follow;
+    root.position.z += (p.z - offset*Math.cos(p.facing||0) - root.position.z) * follow;
     const y = Math.max(0, p.jumpY || 0);
-    root.position.y += (y - root.position.y) * follow;
-    shade.position.set(root.position.x, .047, root.position.z);
+    const floor = terrain.floor(root.position.x,root.position.z);
+    root.position.y += (floor + y - root.position.y)*follow;
+    shade.position.set(root.position.x, floor+.047, root.position.z);
+    shade.scale.setScalar(floor>.08 ? .56 : 1);
     shade.material.opacity = .78 - .34 * y;
     const facing = p.facing ?? (p.yaw || 0) + Math.PI;
     const diff = facing - yaw;
@@ -100,8 +103,9 @@ function actor(root, scene, glow, blue) {
     const swing = Math.sin(step) * walk * (1 - air);
     const breath = Math.sin(time * 2.55 + (blue ? 2 : 0));
     const bob = Math.abs(swing) * .059 + breath * .012;
+    sit = damp(sit,p.seated ? 1 : 0,12,dt);
     const wave = p.wave || 0;
-    body.position.y = bob - land * .07;
+    body.position.y = bob - land * .07 + sit*.33;
     body.rotation.set(.12 * walk + .06 * air - land * .15, -.13 * swing, .043 * swing);
     head.rotation.set(-.06 * walk + breath * .034 - air * .12, Math.sin(time * 1.6) * .11, -.12 * wave - .041 * swing);
     eyes.scale.y = 1 - .94 * Math.pow(Math.max(0, Math.cos(time * 1.98)), 180);
@@ -113,28 +117,18 @@ function actor(root, scene, glow, blue) {
     right.rotation.z = -.25 - .92 * air - wave * (2.12 + .33 * Math.sin(time * 17)) - .035 * breath;
     boots.forEach((foot, i) => {
       const phase = i ? swing : -swing;
-      foot.rotation.x = phase * .67 + air * (i ? .84 : -.61);
+      foot.rotation.x = phase * .67 + air * (i ? .84 : -.61) - sit*1.12;
+      foot.position.z = sit*.18;
       foot.position.y = .374 + Math.max(0, phase) * .10 + air * .095;
     });
   };
 }
 
-// Only solid volumes need collision. The middle of each gateway stays walkable.
-function obstacle(o, dx, dz, width, depth) {
-  const p = new T.Vector3(dx, 0, dz).applyMatrix4(o.matrixWorld);
-  const a = new T.Euler().setFromQuaternion(o.quaternion, 'YXZ').y;
-  return { x: p.x, z: p.z, c: Math.cos(a), s: Math.sin(a), w: width * o.scale.x, d: depth * o.scale.x };
-}
-function hits(b, x, z, pad) {
-  const u = x - b.x, v = z - b.z;
-  return Math.abs(b.c*u - b.s*v) < b.w + pad && Math.abs(b.s*u + b.c*v) < b.d + pad;
-}
-
-export async function loadVillage(scene, glow, mobile) {
+export async function loadVillage(scene, glow, mobile, terrain) {
   const { scene: layout } = await new GLTFLoader().loadAsync(new URL('../assets/winter.glb', import.meta.url).href);
   const player = layout.getObjectByName('Traveller');
-  const remote = actor(player.clone(true), scene, glow, true);
-  const local = actor(player, scene, glow, false);
+  const remote = actor(player.clone(true), scene, glow, true, terrain);
+  const local = actor(player, scene, glow, false, terrain);
   layout.updateMatrixWorld();
   const plaza = new T.Mesh(new T.PlaneGeometry(24, 24),
     new T.MeshBasicMaterial({ map: squareMap(mobile ? 1024 : 2048), transparent: true, depthWrite: false, toneMapped: false }));
@@ -145,42 +139,58 @@ export async function loadVillage(scene, glow, mobile) {
 
   const solid = new T.MeshLambertMaterial({ vertexColors: true });
   const lit = new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
-  const obstacles = [], batches = new Map(), glows = [], shadows = [], pools = [];
+  const batches = new Map(), glows = [], shadows = [], pools = [];
   layout.traverse(o => {
-    if (!o.isMesh) return;
+    if (!o.isMesh || ['Bell','Embers'].includes(o.name)) return;
     const mesh = o.geometry;
     if (!batches.has(mesh)) batches.set(mesh, []);
     batches.get(mesh).push(o);
     const pt = (x,y,z) => new T.Vector3(x,y,z).applyMatrix4(o.matrixWorld);
+    const hit = (dx,dz,w,d,h=Infinity,circle=false) => {
+      const p=pt(dx,0,dz);
+      const a=new T.Euler().setFromQuaternion(o.quaternion,'YXZ').y;
+      terrain.add(p.x,p.z,w*o.scale.x,d*o.scale.x,a,o.position.y+h*o.scale.x,circle);
+    };
     const kind = o.name.replace(/\d+$/, '').replace(/_$/, '');
     const shadow = (r,x=0,z=0) => shadows.push([pt(x,.026,z),r*o.scale.x]);
     if (kind === 'Lantern') {
-      obstacles.push(obstacle(o,0,0,.15,.15));
+      hit(0,0,.17,.17,3.2,true);
       glows.push(pt(0,2.52,.02));
       pools.push([pt(0,.033,0),5]);
       shadow(1.15);
     } else if (kind === 'Chalet' || kind === 'ClockTower') {
       const house = kind === 'Chalet';
-      obstacles.push(obstacle(o,0,0,house ? 2.74 : 1.94,house ? 2.24 : 1.94));
+      hit(0,0,house ? 2.74 : 1.94,house ? 2.30 : 1.94);
       shadow(house ? 10 : 8);
       if (house) {
         for (const x of [-1.68,1.68]) glows.push(pt(x,1.8,2.56));
         pools.push([pt(0,.035,3),8]);
       }
     } else if (kind === 'Spruce') {
-      obstacles.push(obstacle(o,0,0,.51,.51));
+      hit(0,0,.54,.54,6,true);
       shadow(5.8);
     } else if (kind === 'Gateway') {
       for (const x of [-1.21,1.21]) {
-        obstacles.push(obstacle(o,x,0,.22,.22));
+        hit(x,0,.225,.225,2.75,true);
         shadow(1.83,x);
       }
       glows.push(pt(0,3.58,.46));
     } else if (kind === 'Bench') {
-      obstacles.push(obstacle(o,0,0,1.11,.31));
+      hit(0,0,1.11,.35,1.35);
       shadow(3.5);
-    } else if (kind === 'Parcel') shadow(1.8);
+    } else if (kind === 'Parcel') {
+      hit(0,0,.36,.35,.79);
+      shadow(1.8);
+    } else if (kind === 'Market') {
+      shadow(5.5); pools.push([pt(0,0,1.44),4.5]);
+    } else if (kind==='ChimePavilion') {
+      shadow(7.2); pools.push([pt(0,0,0),6.4]);
+    }
   });
+  const bell = layout.getObjectByName('Bell'), embers = layout.getObjectByName('Embers');
+  bell.material = solid;
+  embers.material = lit;
+  scene.add(bell,embers);
   const staticBatches = [];
   for (const [mesh, items] of batches) {
     const src = items[0];
@@ -232,8 +242,5 @@ export async function loadVillage(scene, glow, mobile) {
       batch.instanceMatrix.needsUpdate = count > 0;
     }
   }
-  return {
-    update,
-    blocked: (x,z,margin=.31, camera=false) => obstacles.some(b => (!camera || b.d>.25) && hits(b,x,z,margin)),
-  };
+  return {update, bell, embers};
 }

@@ -63,6 +63,10 @@ export function createNet(log) {
         const m = e.data;
         if (m.room !== code) return;
         if (m.type === 'state') peerState = m.state;
+        if (m.type === 'leave') {
+          peerState = null;
+          say('[本机] 同伴已离开，等待另一位玩家');
+        }
         if (m.type === 'hello') say('[本机] 检测到周周的窗口已加入 ✦');
         if (m.type === 'event') log?.(`[事件] ${m.text}`);
       };
@@ -107,10 +111,11 @@ export function createNet(log) {
 
   function leaveRoom() {
     if (lan) { lan = null; request(code,null).catch(()=>{}); }
+    bc?.postMessage({room:code,type:'leave'});
     bc?.close(); bc = null;
     ws?.close(); ws = null;
     pc?.close(); pc = null;
-    dc = null; peerState = null;
+    dc = null; peerState = null; code = '';
   }
 
   return {

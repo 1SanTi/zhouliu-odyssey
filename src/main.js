@@ -1,3 +1,5 @@
+import { createAtlas } from './atlas.js';
+import { makePostcard } from './postcard.js';
 import { createWorld } from './world.js';
 import { createControls } from './controls.js';
 import { createNet, makeRoomCode, lanEnabled } from './net.js';
@@ -44,16 +46,32 @@ document.addEventListener('pointerdown', e => {
   if (!e.target.closest('#shapes,#shapes-toggle')) expandShapes(false);
 });
 
+let feedbackTimer;
+function feedback(message) {
+  const el=$('#feedback');
+  clearTimeout(feedbackTimer);
+  el.textContent=message;
+  el.classList.toggle('on',!!message);
+  feedbackTimer=setTimeout(()=>el.classList.remove('on'),2600);
+}
 function openPanel(id) {
   expandShapes(false);
   if (activePanel) closePanel();
   activePanel = id;
+  hud.inert = true;
   $(`#${id}`).classList.add('open');
   $(`#${id}`).setAttribute('aria-hidden', 'false');
+  $(`#${id} .close-x`).focus({preventScroll:true});
   controls?.setEnabled(false);
 }
 function closePanel() {
   if (!activePanel) return;
+  if (activePanel==='postcard-panel') {
+    $('#postcard-photo').removeAttribute('src');
+    $('#postcard-save').removeAttribute('href');
+  }
+  hud.inert = false;
+  if ($(`#${activePanel}`).contains(document.activeElement)) document.activeElement.blur();
   $(`#${activePanel}`).classList.remove('open');
   $(`#${activePanel}`).setAttribute('aria-hidden', 'true');
   activePanel = null;
@@ -95,6 +113,7 @@ function launchGame(g) {
   if (stopGame) stopGame();
   closePanel();
   controls.setEnabled(false);
+  hud.inert = true;
   $('#game-title').textContent = g.title;
   $('#game-foot').textContent = touch ? g.touch : '按 Esc 或点击 ✕ 返回周流世界';
   $('#game-score').textContent = '准备开始…';
@@ -113,6 +132,7 @@ function closeGame() {
   if (!stopGame) return;
   stopGame(); stopGame = null;
   $('#game-stage').classList.remove('open');
+  hud.inert = false;
   if (started) controls.setEnabled(true);
 }
 $('#game-close').addEventListener('click', closeGame);
@@ -177,12 +197,32 @@ async function boot() {
   net = createNet(roomLog);
   addEventListener('pagehide', e => { if (!e.persisted) net.leaveRoom(); });
   const nowSec = () => performance.now() / 1000;
-  controls = createControls(world.camera, $('#scene'), world.terrainH, {
-    blocked: world.blocked,
+  const atlas=createAtlas(world,closePanel,feedback);
+  const showMap=()=>{if (started && !stopGame) openPanel('map-panel');};
+  $('#brand').onclick=showMap;
+  $('#postcard').onclick=()=>{
+    const image=makePostcard(world);
+    $('#postcard-photo').src=image;
+    $('#postcard-save').href=image;
+    openPanel('postcard-panel');
+  };
+  controls = createControls(world.camera, $('#scene'), world.terrain, world.plan.spawn, {
+    onMap:showMap,
     onInteract: () => {
       if (!started || activePanel || stopGame) return;
       const b = world.getNearbyBooth(controls.state.x, controls.state.z);
-      if (!b) return;
+      if (!b) {
+        const a=world.activities.nearby(controls.state);
+        if (a?.id==='map') showMap();
+        else if (a) {
+          const {visited,points,interact}=world.activities;
+          const previous=visited.size;
+          const message=interact(a,controls.state);
+          const progress=visited.size===points.length ? '足迹已集齐，去地图拍明信片' : '足迹 '+visited.size+' / '+points.length;
+          feedback(visited.size>previous ? message+' · '+progress : message);
+        }
+        return;
+      }
       if (b.game === 'library') { renderLib(); openPanel('lib-panel'); }
       else if (b.game === 'room') openPanel('room-panel');
       else { const g = PLAYABLE.find(x => x.id === b.game); if (g) launchGame(g); }
@@ -223,16 +263,19 @@ async function boot() {
   };
 
   renderLib();
-  let prev = performance.now(), netTimer = 0;
+  let prev, netTimer = 0;
   function frame(ms) {
     requestAnimationFrame(frame);
-    const dt = Math.min(.05, (ms - prev) / 1000); prev = ms;
+    // The first frame timestamp can precede the end of async initialization.
+    const dt = Math.max(0, Math.min(.05, (ms - (prev ?? ms)) / 1000));
+    prev = ms;
     const t = ms / 1000;
     const p = controls.update(dt);
     if (!started && innerWidth/innerHeight > 1.18) {
       world.camera.setViewOffset(innerWidth,innerHeight,-innerWidth*.17,0,innerWidth,innerHeight);
     } else if (!started && world.camera.view?.enabled) world.camera.clearViewOffset();
     if (started) {
+      atlas.update(p,net.peerState,t,activePanel==='map-panel');
       if (!activePanel && !stopGame) {
         if (auto && t - lastAction > 10.0) setShape(currentShape + 1, t);
         const b = world.getNearbyBooth(p.x, p.z);
@@ -241,13 +284,15 @@ async function boot() {
           $('#lib-btn').classList.toggle('hidden', b?.game === 'library');
           $('#room-btn').classList.toggle('hidden', b?.game === 'room');
         }
-        if (b) { prompt.textContent = `${touch ? '进入' : '按 E 进入'}「${b.title}」`; prompt.classList.add('visible'); }
-        else prompt.classList.remove('visible');
+        const action=b ? `进入「${b.title}」` : world.activities.nearby(p)?.action;
+        const text=action ? (touch ? '' : '按 E ')+action : '';
+        if (prompt.textContent!==text) prompt.textContent=text;
+        prompt.classList.toggle('visible',!!action);
       } else $('#prompt').classList.remove('visible');
       netTimer += dt;
       if (netTimer > .08 && net?.code) {
-        const { x,z,yaw,facing,speed,jumpY,wave } = p;
-        net.sendState({ x,z,yaw,facing,speed,jumpY,wave });
+        const { x,z,yaw,facing,speed,jumpY,wave,seated } = p;
+        net.sendState({ x,z,yaw,facing,speed,jumpY,wave,seated });
         netTimer = 0;
       }
     }
@@ -260,6 +305,11 @@ async function boot() {
 
 
 addEventListener('keydown', e => {
+  if (activePanel==='map-panel' && e.key.toLowerCase()==='b' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.stopImmediatePropagation();
+    closePanel();
+    return;
+  }
   if (e.key === 'Escape' && stopGame) closeGame();
   else if (e.key === 'Escape' && activePanel) closePanel();
   else if (e.key === 'Escape') expandShapes(false);

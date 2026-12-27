@@ -8,10 +8,11 @@ function setup(canvas) {
   return g;
 }
 function rafLoop(fn) {
-  let alive = true, last = performance.now();
+  let alive = true, last;
   function frame(now) {
     if (!alive) return;
-    const dt = Math.min(.05, (now - last) / 1000); last = now;
+    const dt = Math.max(0, Math.min(.05, (now - (last ?? now)) / 1000));
+    last = now;
     fn(dt, now / 1000);
     requestAnimationFrame(frame);
   }

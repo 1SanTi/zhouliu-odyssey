@@ -37,9 +37,9 @@ export function createRooms() {
       }
       const {x,z,yaw,facing,jumpY,speed,wave} = state;
       if (![x,z,yaw,facing,jumpY,speed,wave].every(Number.isFinite) || Math.hypot(x,z)>56 ||
-          jumpY<0 || jumpY>2 || speed<0 || speed>8 || wave<0 || wave>1) throw new Error();
+          jumpY<0 || jumpY>2.4 || speed<0 || speed>8 || wave<0 || wave>1) throw new Error();
       if (!members.has(id) && members.size>=2) { res.writeHead(409).end(); return; }
-      members.set(id,{at:now, state:{x,z,yaw,facing,jumpY,speed,wave}});
+      members.set(id,{at:now, state:{x,z,yaw,facing,jumpY,speed,wave,seated:!!state.seated}});
       rooms.set(code,members);
       const peer = [...members.keys()].find(key=>key!==id);
       res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(members.get(peer)?.state ?? null));

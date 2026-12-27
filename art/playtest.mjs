@@ -20,6 +20,15 @@ async function start(context, host=origin) {
   page.on('pageerror', e => errors.push(e.stack));
   page.on('console', msg => { if (msg.type()==='error') errors.push(msg.text()); });
   // Keep test instrumentation out of the deployed modules.
+  await page.addInitScript(()=>{
+    // Model a busy first paint, whose timestamp predates async world setup.
+    const raf=window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame=callback=>{
+      if (callback.name!=='frame') return raf(callback);
+      window.requestAnimationFrame=raf;
+      return raf(ms=>callback(ms-100));
+    };
+  });
   await page.route('**/src/main.js', async route => {
     const response = await route.fetch();
     const body = (await response.text()).replace('world = await','window.world = world = await')
@@ -71,6 +80,77 @@ async function room(page) {
   await page.click('#room-join');
   await page.click('#room-panel .close-x');
 }
+async function explore(page) {
+  await page.keyboard.press('b');
+  await page.waitForSelector('#map-panel.open');
+  await page.waitForFunction(()=>document.querySelector('#progress').textContent==='0 / 5');
+  assert(await page.isDisabled('#postcard'));
+  for (const [mode,label] of [['clear','晴夜'],['gust','风雪'],['mist','薄雾'],['snow','轻雪'],['auto','轻雪']]) {
+    await page.click('[data-mode="'+mode+'"]');
+    assert.deepEqual(await page.evaluate(()=>[world.weather.mode,world.weather.name]),[mode,label]);
+  }
+  await page.click('#destinations button:nth-child(2)');
+  await page.waitForSelector('#guide:not(.hidden)');
+  await page.waitForFunction(()=>world.scene.getObjectByName('Trail').visible);
+  await shot(page,'trail');
+  await page.keyboard.press('b');
+  await page.waitForSelector('#map-route:not([hidden])');
+  assert(await page.evaluate(()=>document.querySelector('#map-route .line').points.length>2));
+  await page.waitForTimeout(400);
+  await shot(page,'route-map');
+  await page.click('#zoom');
+  assert(await page.evaluate(()=>document.querySelector('#chart').scrollWidth>document.querySelector('#chart').clientWidth));
+  await page.click('#zoom');
+  await page.keyboard.press('b');
+  await page.click('#guide button');
+  assert(await page.evaluate(()=>!world.scene.getObjectByName('Trail').visible));
+
+  // Walk the route with the full GLB collision data and regular movement solver.
+  const stops=await page.evaluate(async()=>{
+    const {createNavigation}=await import('./src/navigation.js');
+    const {activities,plan,terrain}=world;
+    const nav=createNavigation(world);
+    const p={x:plan.spawn[0],z:plan.spawn[1],yaw:0};
+    const stops=[];
+    for (const target of [...activities.points,{x:20,z:-15,title:'星河桥'},{x:0,z:9.4,title:'广场'}]) {
+      nav.select(target);
+      for (let i=0;i<400 && nav.target;i++) {
+        const route=nav.update(p);
+        if (route?.unreachable) throw Error('No route to '+target.title);
+        if (!route) break;
+        const d=Math.min(.42,Math.hypot(route.path[1].x-p.x,route.path[1].z-p.z));
+        terrain.move(p,d*Math.sin(route.heading),-d*Math.cos(route.heading));
+      }
+      if (nav.target || (target.id && activities.nearby(p)?.id!==target.id)) throw Error('Stuck going to '+target.title);
+      stops.push({...p,id:target.id,y:terrain.floor(p.x,p.z)});
+    }
+    return stops;
+  });
+  assert.equal(stops[1].y,2.16);
+  assert.equal(stops[5].y,1.08);
+  for (const p of stops.filter(p=>p.id)) {
+    await page.evaluate(({x,z})=>Object.assign(controls.state,{x,z}),p);
+    await page.waitForFunction(id=>world.activities.nearby(controls.state)?.id===id,p.id);
+    await page.keyboard.press('e');
+    await page.waitForFunction(id=>world.activities.visited.has(id),p.id);
+  }
+  await page.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('已集齐'));
+  await page.reload();
+  await page.waitForFunction(()=>!document.querySelector('#open').disabled);
+  await open(page);
+  await page.click('#brand');
+  await page.waitForFunction(()=>document.querySelectorAll('#destinations .visited').length===5);
+  await page.click('#postcard');
+  await page.waitForSelector('#postcard-panel.open');
+  await page.waitForFunction(()=>document.querySelector('#postcard-photo').naturalWidth===1600);
+  const download=page.waitForEvent('download');
+  await page.click('#postcard-save');
+  const file=await download;
+  assert.equal(file.suggestedFilename(),'周流世界-雪村明信片.jpg');
+  await file.saveAs(dir+'/postcard.jpg');
+  await page.keyboard.press('Escape');
+  console.log('Weather, navigation, seven stops, interactions, saved progress and postcard OK');
+}
 try {
   browser = await chromium.launch({channel:process.env.BROWSER || 'msedge',headless:true,args:['--enable-unsafe-swiftshader','--mute-audio']});
   const desktop = await browser.newContext({viewport:{width:1366,height:768}});
@@ -102,6 +182,13 @@ try {
   await page.bringToFront();
   await page.waitForFunction(()=>world.scene.children.some(o=>o.name==='Traveller' && o.position.x>1));
   await shot(page,'room');
+  await peer.bringToFront();
+  await peer.click('#room-btn');
+  await peer.click('#room-leave');
+  await page.bringToFront();
+  await page.waitForFunction(()=>world.scene.children.filter(o=>o.name==='Traveller' && o.visible).length===1);
+  await peer.close();
+  await explore(page);
   await desktop.close();
   console.log('desktop, collision and room OK');
 
@@ -111,6 +198,13 @@ try {
   await open(phone);
   await metrics(phone);
   await shot(phone,'phone');
+  await phone.tap('#brand');
+  await phone.waitForSelector('#map-panel.open');
+  await phone.waitForTimeout(400);
+  await shot(phone,'phone-map');
+  await phone.tap('#destinations button:first-child');
+  await phone.waitForSelector('#guide:not(.hidden)');
+  await phone.tap('#guide button');
   const session = await touch.newCDPSession(phone);
   const send = (type,...touchPoints) => session.send('Input.dispatchTouchEvent',{type,touchPoints});
   const stick = await center(phone,'#stick',1);
