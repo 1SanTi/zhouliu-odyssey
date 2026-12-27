@@ -15,6 +15,38 @@ if (touch) $('#hint').textContent = '左侧摇杆移动 · 滑动画面转向 ·
 
 let world = null, controls = null, started = false, auto = true, lastAction = -10;
 let currentShape = 0, net = null, stopGame = null, activePanel = null;
+
+// ---------- 全屏与横屏体验 ----------
+const veil = $('#landscape-veil'), rotateTip = $('#rotate-tip');
+let portraitDismissed = false, wasLandscape = innerWidth > innerHeight;
+const needsLandscapeHint = () => innerHeight > innerWidth * 1.05 && (touch || innerWidth < 820);
+
+async function enterFullscreenLandscape() {
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    }
+  } catch {}
+  try { if (touch) await screen.orientation?.lock?.('landscape'); } catch {}
+  setTimeout(syncOrientation, 300);
+}
+function syncOrientation() {
+  const landscape = innerWidth > innerHeight;
+  const showTip = started && needsLandscapeHint() && !portraitDismissed;
+  rotateTip.classList.toggle('show', showTip);
+  rotateTip.setAttribute('aria-hidden', String(!showTip));
+  if (showTip) controls?.setEnabled(false);
+  else if (started && !activePanel && !stopGame) controls?.setEnabled(true);
+  if (started && landscape && !wasLandscape && touch) feedback('已切换横屏 · 沉浸雪村');
+  wasLandscape = landscape;
+  if (landscape) portraitDismissed = false;
+}
+$('#rotate-try').addEventListener('click', enterFullscreenLandscape);
+$('#rotate-stay').addEventListener('click', () => { portraitDismissed = true; syncOrientation(); });
+addEventListener('resize', syncOrientation);
+addEventListener('orientationchange', () => setTimeout(syncOrientation, 250));
+screen.orientation?.addEventListener?.('change', syncOrientation);
+
 function say(m) {
   const log = $('#room-log');
   const entry = document.createElement('div');
@@ -259,6 +291,13 @@ async function boot() {
       setShape(0, nowSec());
       $('#hint').classList.add('visible');
       setTimeout(() => $('#hint').classList.add('hidden'), 5200);
+      enterFullscreenLandscape();
+      syncOrientation();
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        veil.classList.add('play');
+        requestAnimationFrame(() => requestAnimationFrame(() => veil.classList.add('reveal')));
+        setTimeout(() => veil.classList.remove('play', 'reveal'), 1000);
+      }
     }
   };
 

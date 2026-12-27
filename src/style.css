@@ -304,3 +304,24 @@ nav b{width:1px;height:15px;background:#e1ddd844;margin:0 1px 0 6px}
  .touch #hint,.touch #prompt,#guide{left:50%;top:calc(var(--top) + 50px)}
  .touch #feedback{top:calc(var(--top) + 95px)}
 }
+
+/* ---------- 入场横屏光幕与竖屏引导 ---------- */
+#landscape-veil{position:absolute;inset:0;z-index:70;display:none;pointer-events:none;overflow:hidden}
+#landscape-veil.play{display:block}
+#landscape-veil i{position:absolute;left:0;right:0;height:42vh;background:#020713;transition:height .85s cubic-bezier(.2,.72,.2,1)}
+#landscape-veil i:first-child{top:0}
+#landscape-veil i:last-child{bottom:0}
+#landscape-veil.reveal i{height:0}
+#rotate-tip{position:absolute;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(circle at 50% 40%,#0b2144f2,#030a18fb 72%);opacity:0;visibility:hidden;pointer-events:none;transition:opacity .45s,visibility .45s}
+#rotate-tip.show{opacity:1;visibility:visible;pointer-events:auto}
+.rotate-card{display:flex;flex-direction:column;align-items:center;text-align:center;max-width:340px;padding:30px 26px;border:1px solid #ffdf9a61;border-radius:24px;background:linear-gradient(160deg,#0a1c38e8,#040e22f2);box-shadow:0 0 46px #ffcd6933,inset 0 0 24px #f5cb7214;backdrop-filter:blur(8px);transform:translateY(12px) scale(.96);transition:transform .45s cubic-bezier(.22,.7,.24,1)}
+#rotate-tip.show .rotate-card{transform:none}
+.rotate-icon{width:76px;height:76px;display:flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid #ffdf9a55;color:#ffe5ae;background:#ffdf9a12;box-shadow:0 0 28px #ffcd6926;margin-bottom:18px}
+.rotate-icon svg{width:44px;height:44px;transform-origin:center;animation:rotate-phone 2.4s ease-in-out infinite}
+@keyframes rotate-phone{0%,20%{transform:rotate(-20deg)}55%,80%{transform:rotate(70deg)}100%{transform:rotate(-20deg)}}
+.rotate-card small{font:11px Georgia,serif;letter-spacing:.3em;color:#f5d89f}
+.rotate-card h3{margin:12px 0 8px;font-weight:400;font-size:24px;letter-spacing:.22em;color:#ffe8be;text-shadow:0 0 16px #ffdf7b55}
+.rotate-card p{margin:0 0 22px;font:13px/1.9 "Microsoft YaHei",sans-serif;color:#c6daf0;letter-spacing:.05em}
+.rotate-actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.rotate-actions button{margin-top:0;letter-spacing:.12em}
+@media(prefers-reduced-motion:reduce){.rotate-icon svg{animation:none}}
