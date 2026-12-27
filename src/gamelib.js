@@ -31,7 +31,7 @@ function playCatch(canvas, scoreEl, input) {
     px = (e.clientX - r.left) * W / r.width;
   };
   addEventListener('keydown', kd); addEventListener('keyup', ku);
-  canvas.addEventListener('mousemove', mm); canvas.addEventListener('pointermove', mm);
+  canvas.addEventListener('pointerdown', mm); canvas.addEventListener('pointermove', mm);
   for (let i = 0; i < 14; i++) items.push(spawn());
   function spawn() {
     return { x: 30 + Math.random() * (W - 60), y: -20 - Math.random() * 120,
@@ -69,7 +69,7 @@ function playCatch(canvas, scoreEl, input) {
     g.fillStyle = '#ffe0a2'; g.shadowColor = '#ffd682'; g.shadowBlur = 18;
     g.beginPath(); g.roundRect(px - 34, H - 46, 68, 22, 9); g.fill(); g.shadowBlur = 0;
     g.fillStyle = '#cfe4fb'; g.font = '16px "Songti SC",serif'; g.textAlign = 'center';
-    g.fillText('接住星光，避开红雪球 · 鼠标 / A D / 手柄左摇杆', W / 2, 32);
+    if (!input.touch) g.fillText('接住星光，避开红雪球 · 鼠标 / A D / 手柄左摇杆', W / 2, 32);
     if (time <= 0 || lives <= 0) {
       g.fillStyle = '#020916cc'; g.fillRect(0, 0, W, H);
       g.fillStyle = '#ffe8be'; g.font = '34px "Songti SC",serif';
@@ -78,7 +78,7 @@ function playCatch(canvas, scoreEl, input) {
       return stop();
     }
   });
-  return () => { stop(); removeEventListener('keydown', kd); removeEventListener('keyup', ku); canvas.removeEventListener('mousemove', mm); canvas.removeEventListener('pointermove', mm); };
+  return () => { stop(); removeEventListener('keydown', kd); removeEventListener('keyup', ku); canvas.removeEventListener('pointerdown', mm); canvas.removeEventListener('pointermove', mm); };
 }
 
 // ---------- 2. 雪球对决（本地双人） ----------
@@ -91,6 +91,28 @@ function playDuel(canvas, scoreEl, input) {
   const p1 = { x: 160, y: 280, r: 24, hp: 5, cd: 0, col: '#ffd682' };
   const p2 = { x: 660, y: 280, r: 24, hp: 5, cd: 0, col: '#8fd8ff' };
   let balls = [], end = false;
+  const fingers = new Map();
+  const down = e => {
+    const bounds = canvas.getBoundingClientRect();
+    const player = e.clientX < bounds.left + bounds.width/2 ? p1 : p2;
+    if (end || [...fingers.values()].some(f => f.player === player)) return;
+    canvas.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, { player, x:e.clientX, y:e.clientY });
+    throwBall(player, player === p1 ? 1 : -1);
+  };
+  const drag = e => {
+    const f = fingers.get(e.pointerId);
+    if (!f || end) return;
+    const bounds = canvas.getBoundingClientRect();
+    f.player.x += (e.clientX-f.x)*W/bounds.width;
+    f.player.y += (e.clientY-f.y)*H/bounds.height;
+    f.x = e.clientX;
+    f.y = e.clientY;
+  };
+  const up = e => fingers.delete(e.pointerId);
+  const events = { pointerdown:down, pointermove:drag, pointerup:up, pointercancel:up, lostpointercapture:up };
+  for (const [key,fn] of Object.entries(events)) canvas.addEventListener(key,fn);
+  scoreEl.textContent = '周周 5 ♥  VS  刘 5 ♥';
   function throwBall(p, dir) {
     if (p.cd > 0 || end) return;
     p.cd = .55;
@@ -103,14 +125,16 @@ function playDuel(canvas, scoreEl, input) {
     if (keys.has('w')) p1.y -= 260 * dt;
     if (keys.has('s')) p1.y += 260 * dt;
     if (keys.has('f')) throwBall(p1, 1);
-    if (pad) { p1.x += pad * 300 * dt; if (input?.padFire?.()) throwBall(p1, 1); }
+    if (pad) p1.x += pad * 300 * dt;
+    if (input?.padFire?.()) throwBall(p1, 1);
+    for (const {player} of fingers.values()) throwBall(player, player === p1 ? 1 : -1);
     if (keys.has('arrowleft')) p2.x -= 260 * dt;
     if (keys.has('arrowright')) p2.x += 260 * dt;
     if (keys.has('arrowup')) p2.y -= 260 * dt;
     if (keys.has('arrowdown')) p2.y += 260 * dt;
     if (keys.has('enter') || keys.has('/')) throwBall(p2, -1);
-    p1.x = Math.max(30, Math.min(W - 30, p1.x)); p1.y = Math.max(50, Math.min(H - 30, p1.y));
-    p2.x = Math.max(30, Math.min(W - 30, p2.x)); p2.y = Math.max(50, Math.min(H - 30, p2.y));
+    p1.x = Math.max(30, Math.min(W / 2 - 26, p1.x)); p1.y = Math.max(50, Math.min(H - 30, p1.y));
+    p2.x = Math.max(W / 2 + 26, Math.min(W - 30, p2.x)); p2.y = Math.max(50, Math.min(H - 30, p2.y));
     p1.cd = Math.max(0, p1.cd - dt); p2.cd = Math.max(0, p2.cd - dt);
     g.fillStyle = '#081830'; g.fillRect(0, 0, W, H);
     g.strokeStyle = '#ffffff22'; g.beginPath(); g.moveTo(W / 2, 40); g.lineTo(W / 2, H - 20); g.stroke();
@@ -134,7 +158,7 @@ function playDuel(canvas, scoreEl, input) {
       g.fillText(i === 0 ? 'P1 周周' : 'P2 刘', p.x, p.y + 46);
     });
     g.fillStyle = '#cfe4fb'; g.font = '15px "Songti SC",serif'; g.textAlign = 'center';
-    g.fillText('P1：WASD 移动 · F 扔雪球    |    P2：方向键移动 · Enter 扔雪球', W / 2, 30);
+    if (!input.touch) g.fillText('P1：WASD 移动 · F 扔雪球    |    P2：方向键移动 · Enter 扔雪球', W / 2, 30);
     if (p1.hp <= 0 || p2.hp <= 0) {
       end = true; g.fillStyle = '#020916cc'; g.fillRect(0, 0, W, H);
       g.fillStyle = '#ffe8be'; g.font = '36px "Songti SC",serif';
@@ -142,7 +166,13 @@ function playDuel(canvas, scoreEl, input) {
       return stop();
     }
   });
-  return () => { stop(); removeEventListener('keydown', kd); removeEventListener('keyup', ku); };
+  return () => {
+    stop();
+    for (const [key,fn] of Object.entries(events)) canvas.removeEventListener(key,fn);
+    fingers.clear();
+    removeEventListener('keydown', kd);
+    removeEventListener('keyup', ku);
+  };
 }
 
 // ---------- 3. 点亮圣诞树 ----------
@@ -151,16 +181,21 @@ function playDecorate(canvas, scoreEl, input) {
   let placed = 0, time = 25;
   const spots = [];
   for (let i = 0; i < 14; i++) {
-    const t = i / 14, y = 90 + t * 300, rad = 145 * (1 - t) + 18;
+    const t = i / 14, y = 94 + t * 302, rad = 145 * t + 17;
     const a = i * 2.4;
     spots.push({ x: W / 2 + Math.cos(a) * rad, y, on: false });
   }
+  let finished = false;
   const click = e => {
+    if (finished) return;
     const r = canvas.getBoundingClientRect();
     const x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+    let best, distance = Math.max(26, Math.min(47, 20 * W / r.width));
     for (const s of spots) {
-      if (!s.on && Math.hypot(x - s.x, y - s.y) < 26) { s.on = true; placed++; scoreEl.textContent = `已点亮 ${placed} / ${spots.length}`; break; }
+      const d = Math.hypot(x - s.x, y - s.y);
+      if (!s.on && d < distance) { distance = d; best = s; }
     }
+    if (best) { best.on = true; placed++; scoreEl.textContent = `已点亮 ${placed} / ${spots.length}`; }
   };
   canvas.addEventListener('pointerdown', click);
   const stop = rafLoop((dt, t) => {
@@ -173,11 +208,12 @@ function playDecorate(canvas, scoreEl, input) {
     spots.forEach((s, i) => {
       g.fillStyle = s.on ? ['#ff4d5e', '#ffd682', '#5ed6ff', '#fff8ef'][i % 4] : '#ffffff33';
       g.shadowColor = s.on ? g.fillStyle : 'transparent'; g.shadowBlur = s.on ? 16 : 0;
-      g.beginPath(); g.arc(s.x, s.y, s.on ? 11 : 8, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+      g.beginPath(); g.arc(s.x, s.y, s.on ? 13 : 11, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
     });
     g.fillStyle = '#cfe4fb'; g.font = '16px "Songti SC",serif'; g.textAlign = 'center';
     g.fillText(`点击圆圈挂上彩灯 · 剩余 ${Math.max(0, Math.ceil(time))}s`, W / 2, 30);
     if (placed >= spots.length || time <= 0) {
+      finished = true;
       g.fillStyle = '#020916cc'; g.fillRect(0, 0, W, H);
       g.fillStyle = '#ffe8be'; g.font = '34px "Songti SC",serif';
       g.fillText(placed >= spots.length ? '圣诞树亮起来了 ✦' : '还差一点点 ✦', W / 2, H / 2);
@@ -188,9 +224,9 @@ function playDecorate(canvas, scoreEl, input) {
 }
 
 export const PLAYABLE = [
-  { id: 'catch', title: '星光接雪', icon: '✨', cat: '休闲', tag: '可玩', desc: '在极光下接住流星与雪花，避开红雪球。', play: playCatch },
-  { id: 'duel', title: '雪球对决', icon: '⛄', cat: '双人', tag: '可玩', desc: '同屏双人雪球大战，先命中 5 次获胜。', play: playDuel },
-  { id: 'decorate', title: '点亮圣诞树', icon: '🎄', cat: '圣诞', tag: '可玩', desc: '限时挂满彩灯，把圣诞树点亮。', play: playDecorate }
+  { id: 'catch', touch: '横向拖动篮子接星光，避开红雪球', title: '星光接雪', icon: '✨', cat: '休闲', tag: '可玩', desc: '在极光下接住流星与雪花，避开红雪球。', play: playCatch },
+  { id: 'duel', touch: '两人各按住半边屏幕自动投球，拖动躲避', title: '雪球对决', icon: '⛄', cat: '双人', tag: '可玩', desc: '同屏双人雪球大战，先命中 5 次获胜。', play: playDuel },
+  { id: 'decorate', touch: '点亮树上所有圆圈 · 小屏可横屏玩', title: '点亮圣诞树', icon: '🎄', cat: '圣诞', tag: '可玩', desc: '限时挂满彩灯，把圣诞树点亮。', play: playDecorate }
 ];
 
 // 数据驱动的扩展目录：展示「几百个小游戏」的规划容量与分类体系

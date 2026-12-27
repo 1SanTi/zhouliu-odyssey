@@ -1,95 +1,179 @@
-// 键鼠 + 标准手柄统一输入层
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
 export function createControls(camera, dom, terrainH, cb) {
-  const state = { x: 0, z: 13.0, y: 0, yaw: 0, pitch: 0.13, vy: 0, jumpY: 0, sprint: false, locked: false };
+  const state = { x: 0, z: 9.4, yaw: 0, pitch: -.1, vy: 0, jumpY: 0, locked: false,
+    facing: 0, speed: 0, firstPerson: false, wave: 0 };
+  let vx = 0, vz = 0, arm = 4.45, waveTime = 0;
   const keys = new Set();
-  let gpPrev = {}, gpConnected = false, enabled = true;
+  const stick = document.querySelector('#stick'), knob = stick.firstElementChild;
+  const view = document.querySelector('#view');
+  let enabled = false, gpConnected = false, gpPrev = [];
+  let moveId = null, look = null, mx = 0, mz = 0;
 
-  const eye = 1.72;
-  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  function rotate(dx, dy) {
+    state.yaw -= dx;
+    state.pitch = clamp(state.pitch - dy, -1.08, state.firstPerson ? 1.1 : .24);
+  }
+  function jump() {
+    if (enabled && state.jumpY === 0) state.vy = 6.85;
+  }
+  function wave() {
+    if (!enabled) return;
+    state.facing = state.yaw;
+    waveTime = 1.8;
+  }
+  function changeView() {
+    if (!enabled) return;
+    state.firstPerson = !state.firstPerson;
+    state.pitch = state.firstPerson ? .1 : -.10;
+    view.setAttribute('aria-pressed', String(state.firstPerson));
+    view.title = state.firstPerson ? '切换第三人称' : '切换第一人称';
+    view.setAttribute('aria-label', view.title);
+  }
+  function move(e) {
+    if (moveId !== e.pointerId) return;
+    const box = stick.getBoundingClientRect();
+    const x = e.clientX-box.left-box.width/2, z = e.clientY-box.top-box.height/2;
+    const d = Math.hypot(x,z), max = box.width*.34;
+    const factor = clamp((d/max-.11)/.89, 0, 1) / (d || 1);
+    mx = x*factor; mz = z*factor;
+    knob.style.transform = `translate(${mx*max}px,${mz*max}px)`;
+  }
+  function release() {
+    mx = mz = 0;
+    moveId = null;
+    knob.style.transform = '';
+  }
+  function reset() {
+    release();
+    look = null;
+    keys.clear();
+    state.speed = vx = vz = 0;
+  }
+  stick.onpointerdown = e => {
+    if (!enabled || moveId !== null) return;
+    moveId = e.pointerId;
+    stick.setPointerCapture(moveId);
+    move(e);
+  };
+  stick.onpointermove = move;
+  stick.onpointerup = stick.onpointercancel = stick.onlostpointercapture =
+    e => { if (e.pointerId === moveId) release(); };
+  document.querySelector('#jump').onpointerdown = jump;
+  document.querySelector('#prompt').onclick = () => { if (enabled) cb.onInteract(); };
+  document.querySelector('#wave').onclick = wave;
+  view.onclick = changeView;
 
-  dom.addEventListener('click', () => {
-    if (!enabled || document.pointerLockElement === dom) return;
-    dom.requestPointerLock?.();
-  });
+  dom.onpointerdown = e => {
+    if (!enabled || look) return;
+    if (e.pointerType === 'mouse' && dom.requestPointerLock) {
+      if (!state.locked) dom.requestPointerLock()?.catch(() => {});
+      return;
+    }
+    look = { id:e.pointerId, x:e.clientX, y:e.clientY };
+    dom.setPointerCapture(e.pointerId);
+  };
+  dom.onpointermove = e => {
+    if (e.pointerId !== look?.id || !enabled) return;
+    const scale = 3.3 / Math.min(innerWidth, innerHeight);
+    rotate((e.clientX-look.x)*scale, (e.clientY-look.y)*scale*.68);
+    look.x = e.clientX; look.y = e.clientY;
+  };
+  dom.onpointerup = dom.onpointercancel = dom.onlostpointercapture =
+    e => { if (e.pointerId === look?.id) look = null; };
   document.addEventListener('pointerlockchange', () => {
     state.locked = document.pointerLockElement === dom;
-    cb.onLock?.(state.locked);
+    cb.onLock(state.locked);
   });
   document.addEventListener('mousemove', e => {
-    if (!state.locked || !enabled) return;
-    state.yaw -= e.movementX * .0022;
-    state.pitch = clamp(state.pitch - e.movementY * .0022, -1.15, 1.15);
+    if (enabled && state.locked) rotate(e.movementX*.0022, e.movementY*.0022);
   });
-
   addEventListener('keydown', e => {
-    if (!enabled) return;
+    if (!enabled || e.ctrlKey || e.altKey || e.metaKey) return;
     const k = e.key.toLowerCase();
     keys.add(k);
-    if (k === ' ' && e.target.tagName !== 'BUTTON') e.preventDefault();
-    if (k === 'e') cb.onInteract?.();
-    if (k === 'g') cb.onLibrary?.();
-    if (k === 'r') cb.onRoom?.();
-    if (k === 'm') cb.onMusic?.();
-    if (k >= '1' && k <= '7') cb.onShape?.(+k - 1);
+    if (k === ' ') e.preventDefault();
+    if (e.repeat) return;
+    const actions = { ' ':jump, e:cb.onInteract, g:cb.onLibrary, r:cb.onRoom, m:cb.onMusic, v:changeView, h:wave };
+    actions[k]?.();
+    if (k >= '1' && k <= '7') cb.onShape(+k - 1);
   });
   addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
-  addEventListener('blur', () => keys.clear());
-
-  function pressed(gp, idx) { return !!(gp.buttons[idx] && gp.buttons[idx].pressed); }
+  addEventListener('blur', reset);
+  document.addEventListener('visibilitychange', reset);
+  addEventListener('orientationchange', reset);
 
   function pollPad(dt) {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const gp = [...pads].find(p => p && p.connected);
+    const gp = [...(navigator.getGamepads?.() || [])].find(p => p?.connected);
     if (!!gp !== gpConnected) {
       gpConnected = !!gp;
-      cb.onGamepad?.(gpConnected ? (gp.id || '已连接手柄') : null);
+      gpPrev = [];
+      cb.onGamepad(gp ? gp.id || '已连接手柄' : null);
     }
-    if (!gp || !enabled) return { mx: 0, mz: 0, sprint: false, jump: false };
-    const dz = v => Math.abs(v) < .15 ? 0 : v;
-    const mx = dz(gp.axes[0] || 0), my = dz(gp.axes[1] || 0);
-    const lx = dz(gp.axes[2] || 0), ly = dz(gp.axes[3] || 0);
-    state.yaw -= lx * 2.0 * dt;
-    state.pitch = clamp(state.pitch - ly * 1.5 * dt, -1.15, 1.15);
-    if (pressed(gp, 0) && state.jumpY <= 0.001) state.vy = 7.2;
-    if (pressed(gp, 10)) cb.onShape?.(-1);
-    if (pressed(gp, 11)) cb.onShape?.(-2);
-    if (pressed(gp, 2) && !gpPrev.x) cb.onInteract?.(); gpPrev.x = pressed(gp, 2);
-    if (pressed(gp, 9) && !gpPrev.start) cb.onLibrary?.(); gpPrev.start = pressed(gp, 9);
-    if (pressed(gp, 3) && !gpPrev.y) cb.onRoom?.(); gpPrev.y = pressed(gp, 3);
-    if (pressed(gp, 1) && !gpPrev.b) cb.onMusic?.(); gpPrev.b = pressed(gp, 1);
-    return { mx, mz: my, sprint: pressed(gp, 6) || pressed(gp, 7) };
+    if (!gp) return { x:0, z:0 };
+    const axis = i => Math.abs(gp.axes[i]) > .15 ? gp.axes[i] : 0;
+    const buttons = gp.buttons.map(b => b.pressed);
+    rotate(axis(2)*2*dt, axis(3)*1.5*dt);
+    [jump,cb.onMusic,cb.onInteract,cb.onRoom,wave,changeView,null,null,null,cb.onLibrary,
+      () => cb.onShape(-1), () => cb.onShape(-2)].forEach((fn,i) => {
+      if (enabled && buttons[i] && !gpPrev[i]) fn?.();
+    });
+    gpPrev = buttons;
+    return { x:axis(0), z:axis(1), sprint:buttons[6] || buttons[7] };
   }
 
   function update(dt) {
-    if (!enabled) return state;
-    const pad = pollPad(dt);
-    const fw = (keys.has('w') || keys.has('arrowup') ? -1 : 0) + (keys.has('s') || keys.has('arrowdown') ? 1 : 0) + pad.mz;
-    const side = (keys.has('d') || keys.has('arrowright') ? 1 : 0) + (keys.has('a') || keys.has('arrowleft') ? -1 : 0) + pad.mx;
-    const sprint = keys.has('shift') || pad.sprint;
-    const speed = sprint ? 10.5 : 6.2;
-    const len = Math.hypot(fw, side) || 1;
-    const f = fw / Math.max(1, len), s = side / Math.max(1, len);
-    const sin = Math.sin(state.yaw), cos = Math.cos(state.yaw);
-    state.x += (-f * sin + s * cos) * speed * dt;
-    state.z += (-f * cos - s * sin) * speed * dt;
-    const r = Math.hypot(state.x, state.z);
-    if (r > 58) { state.x *= 58 / r; state.z *= 58 / r; }
-    state.sprint = sprint;
-    if (keys.has(' ') && state.jumpY <= 0.001) state.vy = 7.2;
-    state.vy -= 18 * dt;
-    state.jumpY = Math.max(0, state.jumpY + state.vy * dt);
-    if (state.jumpY === 0) state.vy = 0;
-    state.y = terrainH(state.x, state.z) + eye + state.jumpY;
-    camera.position.set(state.x, state.y, state.z);
-    camera.rotation.order = 'YXZ';
-    camera.rotation.y = state.yaw;
-    camera.rotation.x = state.pitch;
-    return state;
+    const p = state;
+    const pad = enabled ? pollPad(dt) : null;
+    if (enabled) {
+      const z = mz + pad.z + (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - (keys.has('w') || keys.has('arrowup') ? 1 : 0);
+      const x = mx + pad.x + (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
+      const sin = Math.sin(p.yaw), cos = Math.cos(p.yaw);
+      const speed = (keys.has('shift') || pad.sprint || Math.hypot(mx,mz) > .92 ? 6.85 : 4.25) / Math.max(1, Math.hypot(x,z));
+      const f = 1-Math.exp(-dt*16);
+      vx += ((x*cos+z*sin)*speed-vx)*f;
+      vz += ((z*cos-x*sin)*speed-vz)*f;
+      const oldX = p.x, oldZ = p.z;
+      if (!cb.blocked(p.x+vx*dt,p.z)) p.x += vx*dt;
+      if (!cb.blocked(p.x,p.z+vz*dt)) p.z += vz*dt;
+      const r = Math.hypot(p.x,p.z);
+      if (r > 55) { p.x *= 55/r; p.z *= 55/r; }
+      p.speed = Math.hypot(p.x-oldX,p.z-oldZ) / Math.max(.001,dt);
+      if (p.speed > .22) {
+        p.facing = Math.atan2(p.x-oldX,p.z-oldZ);
+        waveTime = 0;
+      } else if (p.firstPerson) p.facing = p.yaw+Math.PI;
+    }
+    waveTime = Math.max(0,waveTime-dt);
+    p.wave = clamp(Math.min(waveTime,1.8-waveTime)*5,0,1);
+    p.vy -= 18*dt;
+    p.jumpY = Math.max(0,p.jumpY+p.vy*dt);
+    if (p.jumpY === 0) p.vy = 0;
+    const y = terrainH(p.x,p.z);
+    if (p.firstPerson) {
+      camera.position.set(p.x,y+1.64+p.jumpY,p.z);
+    } else {
+      // Shorten the boom before it enters a building, then ease back out.
+      const dx = Math.sin(p.yaw), dz = Math.cos(p.yaw);
+      let limit = 4.45;
+      for (let t=.3; t<limit; t+=.22) {
+        if (cb.blocked(p.x+dx*t,p.z+dz*t,.21,true)) { limit = t-.19; break; }
+      }
+      arm = Math.min(limit, arm+(limit-arm)*(1-Math.exp(-9*dt)));
+      const a = p.pitch + .1;
+      const distance = Math.max(.1, arm*Math.cos(a));
+      camera.position.set(p.x+dx*distance, y+1.49+.18*arm-arm*Math.sin(a)+p.jumpY*.49, p.z+dz*distance);
+    }
+    p.nearCamera = !p.firstPerson && arm < 1;
+    camera.rotation.set(p.pitch,p.yaw,0,'YXZ');
+    return p;
   }
   return {
-    state, update,
-    setEnabled(v) { enabled = v; if (!v && document.pointerLockElement === dom) document.exitPointerLock?.(); },
-    isEnabled: () => enabled,
-    teleport(x, z) { state.x = x; state.z = z; state.jumpY = 0; state.vy = 0; }
+    state, update, wave,
+    setEnabled(v) {
+      enabled = v;
+      reset();
+      if (!v && document.pointerLockElement === dom) document.exitPointerLock?.();
+    }
   };
 }

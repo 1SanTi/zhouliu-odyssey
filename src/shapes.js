@@ -43,7 +43,7 @@ function depth(i, x, y, j) {
 }
 
 // 各形态在广场上的高度偏移（圣诞树落地，其余悬浮展示）
-const Y_OFFSET = [0.35, 2.1, 1.9, 1.7, 1.9, 1.8, 2.0];
+const Y_OFFSET = [0.35, 1.15, 1.1, .87, 1.1, .97, 1.02];
 
 export async function loadShapes() {
   const res = await fetch('./assets/shapes.json');
@@ -57,7 +57,7 @@ export async function loadShapes() {
       const [x, y, b, k] = map[j];
       const z = depth(i, x, y, j) * (i === 0 ? .68 : 1);
       pos[j * 3] = x * SCALE;
-      pos[j * 3 + 1] = (y + 300) * SCALE + Y_OFFSET[i];
+      pos[j * 3 + 1] = (300 - y) * SCALE + Y_OFFSET[i];
       pos[j * 3 + 2] = z * SCALE;
       const c = PALETTE[k];
       col[j * 3] = c[0]; col[j * 3 + 1] = c[1]; col[j * 3 + 2] = c[2];

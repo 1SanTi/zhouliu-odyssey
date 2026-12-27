@@ -1,4 +1,5 @@
 // 双人联机层：默认 BroadcastChannel 本机双标签页演示；配置信令地址后自动升级为 WebRTC 异地联机
+export const lanEnabled = !!document.querySelector('meta[name="odyssey-lan"]');
 const ROOMS = 'zhouliu-odyssey-rooms';
 
 export function makeRoomCode() {
@@ -8,7 +9,37 @@ export function makeRoomCode() {
 
 export function createNet(log) {
   let bc = null, ws = null, pc = null, dc = null, code = '', peerState = null;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2,'0')).join('');
+  let lan = null;
   const say = m => log?.(m);
+
+  function request(room, state) {
+    return fetch('./room', { method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id,code:room,state}), keepalive:!state });
+  }
+  async function syncLan(state) {
+    const session = lan;
+    if (session.busy || Date.now() < session.retry) return;
+    session.busy = true;
+    try {
+      const res = await request(code,state);
+      if (!res.ok) throw new Error(res.status === 409 ? '房间已满' : '连接暂时中断');
+      const peer = await res.json();
+      if (session !== lan) return;
+      const status = peer ? '已连接另一位玩家 ✦' : '已进入房间，等待另一位玩家';
+      if (status !== session.status) say(status);
+      session.status = status;
+      peerState = peer;
+    } catch (err) {
+      if (session !== lan) return;
+      if (session.status !== err.message) say(err.message + '，正在重试');
+      session.retry = Date.now()+2000;
+      session.status = err.message;
+      peerState = null;
+    } finally {
+      session.busy = false;
+    }
+  }
 
   function broadcast(msg) {
     if (bc) bc.postMessage({ ...msg, room: code });
@@ -19,6 +50,11 @@ export function createNet(log) {
     leaveRoom();
     code = (nextCode || makeRoomCode()).trim().toUpperCase();
     say(`[房间 ${code}] 已创建/加入`);
+
+    if (lanEnabled && !signalUrl) {
+      lan = {busy:false,status:'',retry:0};
+      return code;
+    }
 
     // 本机双标签页：同房间码即时互通，零服务器即可验证双人同世界
     if ('BroadcastChannel' in window) {
@@ -70,6 +106,7 @@ export function createNet(log) {
   }
 
   function leaveRoom() {
+    if (lan) { lan = null; request(code,null).catch(()=>{}); }
     bc?.close(); bc = null;
     ws?.close(); ws = null;
     pc?.close(); pc = null;
@@ -80,7 +117,7 @@ export function createNet(log) {
     joinRoom, leaveRoom,
     get code() { return code; },
     get peerState() { return peerState; },
-    sendState(state) { if (code) broadcast({ type: 'state', state }); },
+    sendState(state) { if (lan) syncLan(state); else if (code) broadcast({ type: 'state', state }); },
     sendEvent(text) { if (code) broadcast({ type: 'event', text }); }
   };
 }

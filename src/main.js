@@ -1,48 +1,26 @@
 import { createWorld } from './world.js';
 import { createControls } from './controls.js';
-import { createNet, makeRoomCode } from './net.js';
+import { createNet, makeRoomCode, lanEnabled } from './net.js';
 import { PLAYABLE, CATALOG, CATEGORIES } from './gamelib.js';
-import { SAYINGS, SHAPE_NAMES, SHAPE_LABELS } from './shapes.js';
+import { SAYINGS, SHAPE_LABELS } from './shapes.js';
 
 const $ = s => document.querySelector(s);
 const card = $('#card'), hud = $('#hud'), song = $('#song'), wish = $('#wish'), pauseBtn = $('#pause');
 const shapeBtns = [...document.querySelectorAll('nav button')].slice(0, 7);
-const CODE_LINES = [
-  '// Zhou LIU Odyssey · 12.25',
-  'const to = "周周";',
-  'const world = new Odyssey();',
-  '',
-  'stardust.rise();',
-  'await tree.grow();',
-  'silver.trace(branches);',
-  'lights.twinkle();',
-  'sky.wake(aurora);',
-  '',
-  'world.bind(keys, mouse, gamepad);',
-  'arcade.load(180+);',
-  'room.invite(to);',
-  'wish.for(to).become("pine");'
-];
-function format(s) {
-  return s.replace(/(\/\/.*)|("[^"]*")|\b(const|await|new)\b|(\w+)(?=\()/g,
-    (v, c, a, k) => `<span class="${c ? 'comment' : a ? 'str' : k ? 'kw' : 'fn'}">${v}</span>`) || ' ';
-}
-CODE_LINES.forEach((s, i) => {
-  const e = document.createElement('span'); e.className = 'row'; e.dataset.n = String(i + 1).padStart(2, '0');
-  e.innerHTML = format(s); $('#code').append(e);
-});
-const codeRows = [...document.querySelectorAll('#code .row')];
-const endLine = codeRows.at(-1);
-let activeLine = -1;
-function highlight(i) {
-  if (i === activeLine) return;
-  if (activeLine >= 0) codeRows[activeLine].classList.remove('active');
-  activeLine = i; codeRows[i]?.classList.add('active');
-}
+const touch = matchMedia('(any-pointer: coarse), (pointer: coarse)').matches || (navigator.maxTouchPoints > 0 && !matchMedia('(hover: hover)').matches);
+document.body.classList.toggle('touch',touch);
+if (touch) $('#hint').textContent = '左侧摇杆移动 · 滑动画面转向 · 右侧跳跃';
 
-let world = null, controls = null, started = false, auto = true, alive = 0, lastAction = -10;
-let currentShape = 0, net = null, stopGame = null, activePanel = null, muted = false;
-const say = m => { const l = $('#room-log'); l.insertAdjacentHTML('beforeend', `<div>${m}</div>`); l.scrollTop = l.scrollHeight; };
+let world = null, controls = null, started = false, auto = true, lastAction = -10;
+let currentShape = 0, net = null, stopGame = null, activePanel = null;
+function say(m) {
+  const log = $('#room-log');
+  const entry = document.createElement('div');
+  entry.textContent = m;
+  log.append(entry);
+  if (log.childElementCount > 60) log.firstElementChild.remove();
+  log.scrollTop = log.scrollHeight;
+}
 
 function setShape(i, now = performance.now() / 1000) {
   if (!world) return;
@@ -51,12 +29,23 @@ function setShape(i, now = performance.now() / 1000) {
   world.setShape(i, now);
   shapeBtns.forEach((b, j) => b.setAttribute('aria-pressed', String(j === i)));
   wish.style.opacity = 0;
-  setTimeout(() => { wish.textContent = SAYINGS[i]; wish.style.opacity = 1; endLine.innerHTML = format(`wish.for(to).become("${SHAPE_NAMES[i]}");`); }, 220);
-  alive = 0; lastAction = now;
+  setTimeout(() => { wish.textContent = SAYINGS[i]; wish.style.opacity = 1; }, 220);
+  lastAction = now;
   net?.sendEvent(`切换形态：${SHAPE_LABELS[i]}`);
 }
 
+const shapeToggle = $('#shapes-toggle');
+function expandShapes(show) {
+  shapeToggle.setAttribute('aria-expanded', String(show));
+  $('#shapes').classList.toggle('expanded', show);
+}
+shapeToggle.onclick = () => expandShapes(shapeToggle.getAttribute('aria-expanded') === 'false');
+document.addEventListener('pointerdown', e => {
+  if (!e.target.closest('#shapes,#shapes-toggle')) expandShapes(false);
+});
+
 function openPanel(id) {
+  expandShapes(false);
   if (activePanel) closePanel();
   activePanel = id;
   $(`#${id}`).classList.add('open');
@@ -107,6 +96,7 @@ function launchGame(g) {
   closePanel();
   controls.setEnabled(false);
   $('#game-title').textContent = g.title;
+  $('#game-foot').textContent = touch ? g.touch : '按 Esc 或点击 ✕ 返回周流世界';
   $('#game-score').textContent = '准备开始…';
   $('#game-stage').classList.add('open');
   const pad = () => {
@@ -117,7 +107,7 @@ function launchGame(g) {
     const gp = [...(navigator.getGamepads?.() || [])].find(p => p && p.connected);
     return !!(gp?.buttons[0]?.pressed);
   };
-  stopGame = g.play($('#game-canvas'), $('#game-score'), { pad, padFire });
+  stopGame = g.play($('#game-canvas'), $('#game-score'), { pad, padFire, touch });
 }
 function closeGame() {
   if (!stopGame) return;
@@ -126,26 +116,43 @@ function closeGame() {
   if (started) controls.setEnabled(true);
 }
 $('#game-close').addEventListener('click', closeGame);
+$('#game-close').addEventListener('pointerup', e => {
+  if (e.pointerType === 'touch') closeGame();
+});
 
 // ---------- 双人房间 ----------
 function roomLog(m) { say(m); $('#room-status').textContent = m; }
 function joinRoom(code) {
   const sig = $('#signal-input').value.trim() || undefined;
+  if (lanEnabled && !sig && !/^[A-Z0-9-]{1,24}$/i.test(code.trim())) {
+    roomLog('请使用字母、数字或短横线输入房间码');
+    return;
+  }
   const c = net.joinRoom(code, sig);
+  $('#room-leave').classList.remove('hidden');
   $('#room-code').textContent = c;
   $('#room-input').value = c;
   $('#room-btn .dot').classList.remove('off');
 }
+if (lanEnabled) {
+  $('#room-intro').textContent = '同一 Wi-Fi 下，两台设备打开本机预览地址，创建或输入相同的房间码，即可在雪村相见。每个房间限两人。';
+}
+$('#room-leave').onclick = () => {
+  net.leaveRoom();
+  $('#room-leave').classList.add('hidden');
+  $('#room-code').textContent = '----';
+  $('#room-btn .dot').classList.add('off');
+  roomLog('已退出房间');
+};
 $('#room-create').addEventListener('click', () => joinRoom(makeRoomCode()));
 $('#room-join').addEventListener('click', () => joinRoom($('#room-input').value || makeRoomCode()));
 $('#room-btn').onclick = () => openPanel('room-panel');
-$('#lib-btn').onclick = $('#nav-lib').onclick = () => { renderLib(); openPanel('lib-panel'); };
+$('#lib-btn').onclick = () => { renderLib(); openPanel('lib-panel'); };
 
 // ---------- 音乐 ----------
 song.volume = .72;
 function toggleMusic() {
-  muted = !song.paused;
-  if (muted) song.pause();
+  if (!song.paused) song.pause();
   else song.play().catch(() => {});
 }
 function musicState() {
@@ -159,16 +166,19 @@ $('#music').onclick = toggleMusic;
 // ---------- 启动 ----------
 async function boot() {
   try {
-    world = await createWorld($('#scene'));
+    world = await createWorld($('#scene'), touch);
     $('#load-state').textContent = '✦ 星光已汇聚，可以开启周流世界';
   } catch (err) {
     $('#load-state').textContent = '加载失败：' + err.message;
     console.error(err);
     return;
   }
+  $('#open').disabled = false;
   net = createNet(roomLog);
+  addEventListener('pagehide', e => { if (!e.persisted) net.leaveRoom(); });
   const nowSec = () => performance.now() / 1000;
   controls = createControls(world.camera, $('#scene'), world.terrainH, {
+    blocked: world.blocked,
     onInteract: () => {
       if (!started || activePanel || stopGame) return;
       const b = world.getNearbyBooth(controls.state.x, controls.state.z);
@@ -188,11 +198,13 @@ async function boot() {
     onLock: locked => { if (locked) $('#hint').classList.add('hidden'); }
   });
 
-  shapeBtns.forEach((b, i) => b.onclick = () => { if (started) setShape(i, nowSec()); });
+  shapeBtns.forEach((b, i) => b.onclick = () => { if (started) { setShape(i, nowSec()); expandShapes(false); } });
   pauseBtn.onclick = () => {
     auto = !auto;
     pauseBtn.classList.toggle('still', !auto);
     pauseBtn.title = auto ? '暂停轮播' : '继续轮播';
+    pauseBtn.setAttribute('aria-label', pauseBtn.title);
+    expandShapes(false);
   };
   $('#open').onclick = () => {
     if (!started) {
@@ -201,9 +213,11 @@ async function boot() {
       setTimeout(() => card.classList.add('hidden'), 900);
       hud.classList.add('show');
       controls.setEnabled(true);
+      world.camera.clearViewOffset();
+      controls.wave();
       song.play().catch(() => {});
       setShape(0, nowSec());
-      $('#hint').classList.remove('hidden');
+      $('#hint').classList.add('visible');
       setTimeout(() => $('#hint').classList.add('hidden'), 5200);
     }
   };
@@ -215,28 +229,39 @@ async function boot() {
     const dt = Math.min(.05, (ms - prev) / 1000); prev = ms;
     const t = ms / 1000;
     const p = controls.update(dt);
+    if (!started && innerWidth/innerHeight > 1.18) {
+      world.camera.setViewOffset(innerWidth,innerHeight,-innerWidth*.17,0,innerWidth,innerHeight);
+    } else if (!started && world.camera.view?.enabled) world.camera.clearViewOffset();
     if (started) {
       if (!activePanel && !stopGame) {
-        alive += dt;
         if (auto && t - lastAction > 10.0) setShape(currentShape + 1, t);
         const b = world.getNearbyBooth(p.x, p.z);
         const prompt = $('#prompt');
-        if (b) { prompt.textContent = `按 E 进入「${b.title}」`; prompt.classList.add('visible'); }
+        if (touch) {
+          $('#lib-btn').classList.toggle('hidden', b?.game === 'library');
+          $('#room-btn').classList.toggle('hidden', b?.game === 'room');
+        }
+        if (b) { prompt.textContent = `${touch ? '进入' : '按 E 进入'}「${b.title}」`; prompt.classList.add('visible'); }
         else prompt.classList.remove('visible');
-        highlight(clamp(Math.floor((t * 1.1) % CODE_LINES.length), 0, CODE_LINES.length - 1));
       } else $('#prompt').classList.remove('visible');
       netTimer += dt;
-      if (netTimer > .08 && net?.code) { net.sendState({ x: p.x, z: p.z, yaw: p.yaw }); netTimer = 0; }
+      if (netTimer > .08 && net?.code) {
+        const { x,z,yaw,facing,speed,jumpY,wave } = p;
+        net.sendState({ x,z,yaw,facing,speed,jumpY,wave });
+        netTimer = 0;
+      }
     }
+    if (stopGame || document.hidden) return;
     world.update(dt, t, p, net?.peerState);
     world.renderer.render(world.scene, world.camera);
   }
   requestAnimationFrame(frame);
 }
-function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
 
 addEventListener('keydown', e => {
   if (e.key === 'Escape' && stopGame) closeGame();
   else if (e.key === 'Escape' && activePanel) closePanel();
+  else if (e.key === 'Escape') expandShapes(false);
 });
 boot();
